@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Levels of Snake</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101510; color: #e5ebe3; font-family: system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
+  /* Le jeu dessine en 1500x1000 ; le CSS le reduit pour tenir dans la fenetre.
+     SDL convertit tout seul les coordonnees de la souris. */
+  #canvas { display: block; width: min(100vw, 150vh); height: auto; aspect-ratio: 3 / 2; background: #000; outline: none; }
+  #status { font-size: 14px; min-height: 1.4em; }
+  progress { width: min(400px, 80vw); }
+</style>
+</head>
+<body>
+  <canvas id="canvas" width="1500" height="1000" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <div id="status">Chargement...</div>
+  <progress id="progress" value="0" max="100" hidden></progress>
+  <script>
+    var statusEl = document.getElementById('status'), progressEl = document.getElementById('progress');
+    var Module = {
+      canvas: document.getElementById('canvas'),
+      print: function (t) { console.log(t); },
+      printErr: function (t) { console.warn(t); },
+      setStatus: function (text) {
+        // Emscripten envoie "Downloading data... (12/345)" pendant le chargement des ressources
+        var m = text.match(/\((\d+(?:\.\d+)?)\/(\d+)\)/);
+        if (m) { progressEl.hidden = false; progressEl.value = (+m[1] / +m[2]) * 100; }
+        if (!text) { progressEl.hidden = true; statusEl.textContent = 'Cliquez sur JOUER (le son demarre apres votre clic).'; }
+        else statusEl.textContent = text;
+      },
+      monitorRunDependencies: function () {}
+    };
+    // Donne le focus au canvas pour que les touches du clavier lui arrivent
+    window.addEventListener('click', function () { document.getElementById('canvas').focus(); });
+    // Evite que les fleches et la barre d'espace fassent defiler la page
+    window.addEventListener('keydown', function (e) {
+      if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].indexOf(e.key) >= 0) e.preventDefault();
+    });
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

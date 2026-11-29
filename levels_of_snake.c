@@ -33,10 +33,21 @@
 #define DIRECTION_BAS 2
 #define DIRECTION_GAUCHE 3
 
-#ifdef __linux__
+// Chemins de la police et format de la musique selon la plateforme.
+// Version web (Emscripten) : pas de polices systeme, la police et la musique
+// sont embarquees dans le systeme de fichiers virtuel (voir build_web.sh).
+#ifdef __EMSCRIPTEN__
+#define FONT_PATH_ARIAL "DejaVuSans.ttf"
+#define EXTENSION_MUSIQUE ".ogg"
+#elif defined(__linux__)
 #define FONT_PATH_ARIAL "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-#elif __APPLE__
+#define EXTENSION_MUSIQUE ".wav"
+#elif defined(__APPLE__)
 #define FONT_PATH_ARIAL "/System/Library/Fonts/Supplemental/Arial.ttf"
+#define EXTENSION_MUSIQUE ".wav"
+#else
+#define FONT_PATH_ARIAL "DejaVuSans.ttf"
+#define EXTENSION_MUSIQUE ".wav"
 #endif
 
 const int grille_level_one[20][20] = {
@@ -2801,12 +2812,12 @@ void dessiner_cellule(structure_pour_cercle cercle, int tour_joueur, int mode_co
             }
             if (cache[2][i])
             {
-                SDL_DestroyTexture(cache[1][i]); // Libére la texture
+                SDL_DestroyTexture(cache[2][i]); // Libére la texture
                 cache[2][i] = NULL;              // réinitialise le cache
             }
             if (cache[3][i])
             {
-                SDL_DestroyTexture(cache[1][i]); // Libére la texture
+                SDL_DestroyTexture(cache[3][i]); // Libére la texture
                 cache[3][i] = NULL;              // réinitialise le cache
             }
         }
@@ -2931,24 +2942,33 @@ void stop_musique(Mix_Music *musique)
         Mix_FreeMusic(musique);
     }
     Mix_CloseAudio();
-    SDL_Quit();
+    // Pas de SDL_Quit() ici : il est appele une seule fois a la fin du programme.
 }
+
+// Indique si le peripherique audio est deja ouvert (on ne l'ouvre qu'une fois).
+static int audio_ouvert = 0;
 
 Mix_Music *jouer_musique(const char *fichier_mp3, Mix_Music **musique)
 {
-    // Initialisation de SDL et SDL_mixer
-    if (SDL_Init(SDL_INIT_AUDIO) < 0)
+    // Ouverture de l'audio une seule fois. Surtout, on n'appelle JAMAIS SDL_Quit()
+    // ici : cela detruirait la fenetre et le renderer. Dans un navigateur, cette
+    // fonction doit etre appelee apres un clic de l'utilisateur (voir ecran JOUER).
+    if (!audio_ouvert)
     {
-        fprintf(stderr, "Erreur lors de l'initialisation de SDL : %s\n", SDL_GetError());
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
+        {
+            fprintf(stderr, "Erreur lors de l'initialisation de SDL : %s\n", SDL_GetError());
+            return NULL;
+        }
+        if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0)
+        {
+            fprintf(stderr, "Erreur lors de l'initialisation de SDL_mixer : %s\n", Mix_GetError());
+            return NULL;
+        }
+        audio_ouvert = 1;
     }
 
-    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) < 0)
-    {
-        fprintf(stderr, "Erreur lors de l'initialisation de SDL_mixer : %s\n", Mix_GetError());
-        SDL_Quit();
-    }
-
-    // Arreter la usique en cours
+    // Arreter la musique en cours
     if (Mix_PlayingMusic())
     {
         Mix_HaltMusic();
@@ -2958,15 +2978,15 @@ Mix_Music *jouer_musique(const char *fichier_mp3, Mix_Music **musique)
     if (*musique != NULL)
     {
         Mix_FreeMusic(*musique);
+        *musique = NULL;
     }
 
-    // Charger le fichier audio MP3
+    // Charger le fichier audio
     *musique = Mix_LoadMUS(fichier_mp3);
     if (*musique == NULL)
     {
         fprintf(stderr, "Erreur lors du chargement de la musique : %s\n", Mix_GetError());
-        Mix_CloseAudio();
-        SDL_Quit();
+        return NULL; // le jeu continue sans musique
     }
 
     // Jouer la musique (-1 = lecture en boucle)
@@ -2974,8 +2994,8 @@ Mix_Music *jouer_musique(const char *fichier_mp3, Mix_Music **musique)
     {
         fprintf(stderr, "Erreur lors de la lecture de la musique : %s\n", Mix_GetError());
         Mix_FreeMusic(*musique);
-        Mix_CloseAudio();
-        SDL_Quit();
+        *musique = NULL;
+        return NULL;
     }
 
     return *musique;
@@ -3685,16 +3705,101 @@ int main(int argc, char *argv[])
 
     // Initialisation du tableau de musique
     Mix_Music *musique = NULL;
-    const char *tableau_musique[] = {"chill_1.wav",
-                                     "chill_2.wav",
-                                     "jungle_1.wav",
-                                     "jungle_2.wav",
-                                     "jungle_3.wav",
-                                     "jungle_4.wav",
-                                     "retro_1.wav",
-                                     "retro_2.wav"};
+    const char *tableau_musique[] = {"chill_1" EXTENSION_MUSIQUE,
+                                     "chill_2" EXTENSION_MUSIQUE,
+                                     "jungle_1" EXTENSION_MUSIQUE,
+                                     "jungle_2" EXTENSION_MUSIQUE,
+                                     "jungle_3" EXTENSION_MUSIQUE,
+                                     "jungle_4" EXTENSION_MUSIQUE,
+                                     "retro_1" EXTENSION_MUSIQUE,
+                                     "retro_2" EXTENSION_MUSIQUE};
     int numero_musique = 0;
 
+    // ECRAN D'ACCUEIL "JOUER"
+    // Un navigateur interdit de lancer du son avant un geste de l'utilisateur
+    // (clic ou touche). On affiche donc un premier ecran avec un bouton : le clic
+    // sur ce bouton est le geste qui autorise ensuite la musique.
+    // Fonctionne aussi sur le jeu natif : c'est juste un ecran d'accueil.
+    {
+        int ecran_accueil = 1;
+        SDL_Rect bouton_jouer = {(LONGUEUR - 320) / 2, (HAUTEUR - 100) / 2 + 60, 320, 100};
+        SDL_Color couleur_titre = {255, 255, 255, 255};
+        SDL_Color couleur_bouton_texte = {20, 40, 20, 255};
+        int largeur_texte = 0, hauteur_texte = 0;
+
+        while (ecran_accueil)
+        {
+            SDL_Event evt;
+            while (SDL_PollEvent(&evt))
+            {
+                if (evt.type == SDL_QUIT)
+                {
+                    IMG_Quit();
+                    SDL_DestroyRenderer(renderer);
+                    SDL_DestroyWindow(window);
+                    SDL_Quit();
+                    return 0;
+                }
+                else if (evt.type == SDL_MOUSEBUTTONDOWN)
+                {
+                    int sx = evt.button.x, sy = evt.button.y;
+                    if (sx >= bouton_jouer.x && sx <= bouton_jouer.x + bouton_jouer.w &&
+                        sy >= bouton_jouer.y && sy <= bouton_jouer.y + bouton_jouer.h)
+                    {
+                        ecran_accueil = 0;
+                    }
+                }
+                else if (evt.type == SDL_KEYDOWN &&
+                         (evt.key.keysym.sym == SDLK_RETURN || evt.key.keysym.sym == SDLK_SPACE))
+                {
+                    ecran_accueil = 0;
+                }
+            }
+
+            int souris_x, souris_y;
+            SDL_GetMouseState(&souris_x, &souris_y);
+            int survol = (souris_x >= bouton_jouer.x && souris_x <= bouton_jouer.x + bouton_jouer.w &&
+                          souris_y >= bouton_jouer.y && souris_y <= bouton_jouer.y + bouton_jouer.h);
+
+            // Fond : le decor du premier niveau, avec un voile sombre pour lire le texte
+            SDL_Rect plein_ecran = {0, 0, LONGUEUR, HAUTEUR};
+            SDL_RenderCopy(renderer, texture_background, NULL, &plein_ecran);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 150);
+            SDL_RenderFillRect(renderer, &plein_ecran);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+
+            // Titre
+            const char *titre = "LEVELS OF SNAKE";
+            TTF_SizeUTF8(font, titre, &largeur_texte, &hauteur_texte);
+            render_text(renderer, titre, font, couleur_titre, (LONGUEUR - largeur_texte) / 2, bouton_jouer.y - 160);
+
+            // Bouton
+            if (survol)
+            {
+                SDL_SetRenderDrawColor(renderer, 150, 240, 120, 255);
+            }
+            else
+            {
+                SDL_SetRenderDrawColor(renderer, 111, 223, 17, 255);
+            }
+            SDL_RenderFillRect(renderer, &bouton_jouer);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_RenderDrawRect(renderer, &bouton_jouer);
+            TTF_SizeUTF8(font, "JOUER", &largeur_texte, &hauteur_texte);
+            render_text(renderer, "JOUER", font, couleur_bouton_texte,
+                        bouton_jouer.x + (bouton_jouer.w - largeur_texte) / 2,
+                        bouton_jouer.y + (bouton_jouer.h - hauteur_texte) / 2);
+
+            SDL_RenderPresent(renderer);
+
+            // Rend la main au navigateur (avec ASYNCIFY, SDL_Delay suspend le programme
+            // et laisse le navigateur redessiner et lire les clics) et limite a ~60 images/s.
+            SDL_Delay(16);
+        }
+    }
+
+    // Le clic vient d'avoir lieu : on peut maintenant lancer la musique.
     musique = jouer_musique(tableau_musique[numero_musique], &musique);
 
     // Score
@@ -4955,6 +5060,11 @@ int main(int argc, char *argv[])
     }
 
     // Jeu Principal
+    // Variables du pas de temps fixe (voir plus bas, avant le deplacement)
+    const double duree_pas_ms = 1000.0 / FPS;
+    double accumulateur_ms = 0.0;
+    Uint32 dernier_instant = SDL_GetTicks();
+
     while (!quitter)
     {
 
@@ -6385,125 +6495,145 @@ int main(int argc, char *argv[])
             }
         }
 
-        // Déplacement
-        numero_mise_a_jour = (numero_mise_a_jour + 1) % ((FPS / (nombre_mises_a_jour + (boost))) + 1);
-        if (game_over == 0 && numero_mise_a_jour == (int)(FPS / (nombre_mises_a_jour + (boost))) && pause_de_debut_de_jeu == 0)
+        // PAS DE TEMPS FIXE
+        // Le rythme du jeu (vitesse du serpent, chrono) est compte en "pas" de 1/60 s.
+        // Au lieu de supposer qu'une image dure exactement 1/60 s (faux si l'ecran est a
+        // 144 Hz, si le navigateur ralentit un onglet, ou si le menu d'aide a pris du temps),
+        // on mesure le temps reel ecoule et on joue autant de pas que necessaire.
+        // Resultat : la vitesse du jeu est la meme sur tous les ecrans.
+        Uint32 maintenant = SDL_GetTicks();
+        accumulateur_ms += (double)(maintenant - dernier_instant);
+        dernier_instant = maintenant;
+        // Securite : apres une longue pause (onglet cache...), on ne rattrape pas plus de 5 pas.
+        if (accumulateur_ms > 5 * duree_pas_ms)
         {
-            // printf("%d", game_over);
-            deplacement_snake(tableau_etat_cellule, &direction_actuelle, &taille_joueur, &dernier_deplacement_effectif, &a_mange_fruit, &score, tableau_texture_cellule, &game_over, tableau_des_raisins, multiplicateur_score);
-            // printf(": %d \n", game_over);
+            accumulateur_ms = 5 * duree_pas_ms;
         }
 
-        // Diminution du chrono, si il est actif
-        if (activation_timer == 1 && pause_de_debut_de_jeu == 0)
+        while (accumulateur_ms >= duree_pas_ms)
         {
-            if (temps_restant >= 0 && game_over == 0)
-            {
-                numero_frame += 1;
-            }
-            if (numero_frame == FPS && game_over == 0)
-            {
+            accumulateur_ms -= duree_pas_ms;
 
-                if (temps_restant == 0)
+            // Déplacement
+            numero_mise_a_jour = (numero_mise_a_jour + 1) % ((FPS / (nombre_mises_a_jour + (boost))) + 1);
+            if (game_over == 0 && numero_mise_a_jour == (int)(FPS / (nombre_mises_a_jour + (boost))) && pause_de_debut_de_jeu == 0)
+            {
+                // printf("%d", game_over);
+                deplacement_snake(tableau_etat_cellule, &direction_actuelle, &taille_joueur, &dernier_deplacement_effectif, &a_mange_fruit, &score, tableau_texture_cellule, &game_over, tableau_des_raisins, multiplicateur_score);
+                // printf(": %d \n", game_over);
+            }
+
+            // Diminution du chrono, si il est actif
+            if (activation_timer == 1 && pause_de_debut_de_jeu == 0)
+            {
+                if (temps_restant >= 0 && game_over == 0)
+                {
+                    numero_frame += 1;
+                }
+                if (numero_frame == FPS && game_over == 0)
+                {
+
+                    if (temps_restant == 0)
+                    {
+                        game_over = 1;
+                        printf("%d", game_over);
+                    }
+                    else
+                    {
+                        temps_restant -= 1;
+                    }
+
+                    numero_frame = 0;
+                }
+            }
+
+            // Si fruit mangé et jeu pas fini, fruit remplacé
+            if (a_mange_fruit == 1 && game_over == 0 && pause_de_debut_de_jeu == 0)
+            {
+                a_mange_fruit = 0;
+
+                // on récupere les coordonnées de la tete a l'instant T
+                if (dernier_deplacement_effectif == DIRECTION_BAS)
+                {
+                    pos_y_tete += 1;
+                }
+                else if (dernier_deplacement_effectif == DIRECTION_HAUT)
+                {
+                    pos_y_tete -= 1;
+                }
+                else if (dernier_deplacement_effectif == DIRECTION_GAUCHE)
+                {
+                    pos_x_tete -= 1;
+                }
+                else if (dernier_deplacement_effectif == DIRECTION_DROITE)
+                {
+                    pos_x_tete += 1;
+                }
+
+                // On trouve la position du fruit qui a été mangé (ou se situe la tete, normalement)
+                for (int i = 0; i < 3; i++)
+                {
+
+                    if (tableau_des_fraises[i][0] == pos_y_tete && tableau_des_fraises[i][1] == pos_x_tete)
+                    {
+                        // On a trouvé la position du fruit a remplacer dans le tableau !
+
+                        // on cherche une position libre, puis on l'insere dans le tableau de fruit
+                        game_over = cherche_position_libre(tableau_etat_cellule, tableau_des_fraises, i, tableau_texture_cellule);
+
+                        if (game_over == 0)
+                        {
+                            // on se sert de cette nouvelle position pour mettre a jour la grille principale
+                            // 30% chance d'avoir banane a la place de fraise
+                            if (nombre_aleatoire(1, 10) <= 3)
+                            {
+                                tableau_etat_cellule[tableau_des_fraises[i][0]][tableau_des_fraises[i][1]] = 130;
+                            }
+                            else
+                            {
+                                tableau_etat_cellule[tableau_des_fraises[i][0]][tableau_des_fraises[i][1]] = 101;
+                            }
+
+                            break;
+                        }
+                    }
+
+                    else if (tableau_des_raisins[i][0] == pos_y_tete && tableau_des_raisins[i][1] == pos_x_tete)
+                    {
+                        // On a trouvé la position du fruit a remplacer dans le tableau !
+
+                        // on cherche une position libre, puis on l'insere dans le tableau de fruit
+                        game_over = cherche_position_libre(tableau_etat_cellule, tableau_des_raisins, i, tableau_texture_cellule);
+
+                        if (game_over == 0)
+                        {
+                            // on se sert de cette nouvelle position pour mettre a jour la grille principale
+                            tableau_etat_cellule[tableau_des_raisins[i][0]][tableau_des_raisins[i][1]] = 330;
+
+                            break;
+                        }
+                    }
+                }
+
+                // on augmente la vitesse en fonction de la taille du joueur
+                boost = (taille_joueur / nombre_fruits_pour_gagner_vitesse);
+                if (boost > 16)
+                {
+                    boost = 16;
+                }
+                if (multiplicateur_score == 4)
+                {
+                    boost = 16;
+                }
+
+                // boost = 21; // boost max
+
+                // on checke si le joueur a mangé assez de fruits
+                if (((taille_joueur - 3) >= 33 && pause_de_debut_de_jeu == 0 && niveau != 33) || ((taille_joueur - 3) >= 1 && pause_de_debut_de_jeu == 0 && niveau == 32 || ((taille_joueur - 3) >= 16 && pause_de_debut_de_jeu == 0 && niveau == 19)))
                 {
                     game_over = 1;
-                    printf("%d", game_over);
+                    victorieux = 1;
                 }
-                else
-                {
-                    temps_restant -= 1;
-                }
-
-                numero_frame = 0;
-            }
-        }
-
-        // Si fruit mangé et jeu pas fini, fruit remplacé
-        if (a_mange_fruit == 1 && game_over == 0 && pause_de_debut_de_jeu == 0)
-        {
-            a_mange_fruit = 0;
-
-            // on récupere les coordonnées de la tete a l'instant T
-            if (dernier_deplacement_effectif == DIRECTION_BAS)
-            {
-                pos_y_tete += 1;
-            }
-            else if (dernier_deplacement_effectif == DIRECTION_HAUT)
-            {
-                pos_y_tete -= 1;
-            }
-            else if (dernier_deplacement_effectif == DIRECTION_GAUCHE)
-            {
-                pos_x_tete -= 1;
-            }
-            else if (dernier_deplacement_effectif == DIRECTION_DROITE)
-            {
-                pos_x_tete += 1;
-            }
-
-            // On trouve la position du fruit qui a été mangé (ou se situe la tete, normalement)
-            for (int i = 0; i < 3; i++)
-            {
-
-                if (tableau_des_fraises[i][0] == pos_y_tete && tableau_des_fraises[i][1] == pos_x_tete)
-                {
-                    // On a trouvé la position du fruit a remplacer dans le tableau !
-
-                    // on cherche une position libre, puis on l'insere dans le tableau de fruit
-                    game_over = cherche_position_libre(tableau_etat_cellule, tableau_des_fraises, i, tableau_texture_cellule);
-
-                    if (game_over == 0)
-                    {
-                        // on se sert de cette nouvelle position pour mettre a jour la grille principale
-                        // 30% chance d'avoir banane a la place de fraise
-                        if (nombre_aleatoire(1, 10) <= 3)
-                        {
-                            tableau_etat_cellule[tableau_des_fraises[i][0]][tableau_des_fraises[i][1]] = 130;
-                        }
-                        else
-                        {
-                            tableau_etat_cellule[tableau_des_fraises[i][0]][tableau_des_fraises[i][1]] = 101;
-                        }
-
-                        break;
-                    }
-                }
-
-                else if (tableau_des_raisins[i][0] == pos_y_tete && tableau_des_raisins[i][1] == pos_x_tete)
-                {
-                    // On a trouvé la position du fruit a remplacer dans le tableau !
-
-                    // on cherche une position libre, puis on l'insere dans le tableau de fruit
-                    game_over = cherche_position_libre(tableau_etat_cellule, tableau_des_raisins, i, tableau_texture_cellule);
-
-                    if (game_over == 0)
-                    {
-                        // on se sert de cette nouvelle position pour mettre a jour la grille principale
-                        tableau_etat_cellule[tableau_des_raisins[i][0]][tableau_des_raisins[i][1]] = 330;
-
-                        break;
-                    }
-                }
-            }
-
-            // on augmente la vitesse en fonction de la taille du joueur
-            boost = (taille_joueur / nombre_fruits_pour_gagner_vitesse);
-            if (boost > 16)
-            {
-                boost = 16;
-            }
-            if (multiplicateur_score == 4)
-            {
-                boost = 16;
-            }
-
-            // boost = 21; // boost max
-
-            // on checke si le joueur a mangé assez de fruits
-            if (((taille_joueur - 3) >= 33 && pause_de_debut_de_jeu == 0 && niveau != 33) || ((taille_joueur - 3) >= 1 && pause_de_debut_de_jeu == 0 && niveau == 32 || ((taille_joueur - 3) >= 16 && pause_de_debut_de_jeu == 0 && niveau == 19)))
-            {
-                game_over = 1;
-                victorieux = 1;
             }
         }
 
